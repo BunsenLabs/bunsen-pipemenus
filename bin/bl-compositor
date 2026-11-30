@@ -2,7 +2,7 @@
 #    bl-compositor: an Openbox Pipe Menu for use with a standalone compositor
 #    Copyright (C) 2012 Philip Newborough   <corenominal@corenominal.org>
 #    Copyright (C) 2013 Aleks-Daniel Jakimenko
-#    Copyright (C) 2015-2021 John Crawley    <john@bunsenlabs.org>
+#    Copyright (C) 2015-2026 John Crawley    <john@bunsenlabs.org>
 #
 #    This program is free software: you can redistribute it and/or modify
 #    it under the terms of the GNU General Public License as published by
@@ -36,11 +36,10 @@ HELP="    bl-compositor an Openbox Pipe Menu for use with a standalone composito
 Options (usually passed from the menu):
     -h --help   show this message
     --start     start the compositor and restart tint2, if running
+    --start --no_check_glx   start the compositor and ignore the OpenGL test
     --restart   restart the compositor, if running, and restart tint2
     --stop      stop the compositor
     --edit      open the compositor config file in a text editor
-    --watch     restart the compositor whenever the config file is modified
-    (--watch is useful for debugging)
 
 If bl-compositor is called with no options (the usual method),
 it will output an xml openbox pipemenu for handling compositing.
@@ -67,9 +66,11 @@ do
 done
 
 errExit() {
-    echo '    <openbox_pipe_menu>
-        <separator label=\"$*"/>
-    </openbox_pipe_menu>'
+    local label
+    label=$(OBlabelEscape "$*")
+    echo "    <openbox_pipe_menu>
+        <separator label=\"$label\"/>
+    </openbox_pipe_menu>"
     echo "${0}: $*" >&2
     exit 1
 }
@@ -77,12 +78,67 @@ errExit() {
 # Kill only with exact match, and only if process belongs to executor.
 # Returns success even if process is not running.
 # Usage: safeKill <processname>
-safeKill() {
-    local procname pid
+
+safeKill(){
+    local procname pid sleep_pid
+    local -a pids tailpids
+    local wait_timeout
+    wait_timeout=10s
+    pids=()
+    tailpids=()
     procname=$1
-    pid=$( pgrep -x -u "$USER" "$procname" ) || return 0
-    kill "$pid" || return 1
-    tail -f /dev/null --pid="$pid" # wait for process to terminate
+    mapfile -t pids < <(pgrep -x -u "$USER" "$procname")
+    ((${#pids[@]})) || return 0
+    for pid in "${pids[@]}"; do
+        kill -TERM "$pid" 2>/dev/null || continue
+        tail -f /dev/null --pid="$pid" & tailpids+=($!)
+    done
+    { sleep $wait_timeout; for pid in "${pids[@]}"; do kill -9 "$pid" 2>/dev/null; done; } & sleep_pid=$!
+    ((${#tailpids[@]})) && wait "${tailpids[@]}" || true # wait till all forked tail commands have terminated
+    kill "$sleep_pid"
+    wait "$sleep_pid" >/dev/null # suppress "terminated" message after killing
+    return 0
+}
+
+glx_test(){
+    local info renderer version accelerated
+    glx_msg='' # global variable
+
+    # Require an X11 display and glxinfo.
+    [[ -n ${DISPLAY:-} ]] || { glx_msg='X11 DISPLAY is unset'; return 1; }
+    command -v glxinfo >/dev/null 2>&1 || { glx_msg='glxinfo: not found'; return 1; }
+
+    # Avoid hanging indefinitely if the GLX query stalls.
+    info=$(timeout 5s glxinfo -B 2>/dev/null) || { glx_msg='glxinfo failed'; return 1; }
+
+    # Require a renderer string, which confirms working GLX/OpenGL.
+    renderer=$(sed -n 's/^OpenGL renderer string:[[:space:]]*//p' <<<"$info")
+    [[ -n $renderer ]] || { glx_msg='glxinfo: no OpenGL renderer string'; return 1; }
+
+    # Prefer the compatibility-profile version, but fall back to core profile.
+    version=$(sed -En 's/^OpenGL version string:[[:space:]]*([0-9][0-9.]*).*/\1/p' <<<"$info")
+    [[ -n $version ]] || version=$(sed -En 's/^OpenGL core profile version string:[[:space:]]*([0-9][0-9.]*).*/\1/p' <<<"$info")
+    [[ -n $version ]] || { glx_msg='Cannot find OpenGL version'; return 1; }
+    dpkg --compare-versions "$version" ge 4.3 || { glx_msg='OpenGL version needs to be at least 4.3'; return 1; }
+
+    # Is acceleration explicitly supported?
+    accelerated=$(sed -n 's/^[[:space:]]*Accelerated:[[:space:]]*//p' <<<"$info")
+    [[ ${accelerated,,} = 'no' ]] && { glx_msg='glxinfo: accelerated=no'; return 1; }
+    [[ -n $accelerated ]] || {
+        # Reject software rendering without explicit accelerated=yes.
+        case "${renderer,,}" in
+            *llvmpipe*|*softpipe*|*software*)
+                { glx_msg='glxinfo: software rendering not supported'; return 1; }
+                ;;
+        esac
+    }
+
+    return 0
+}
+
+report_glx_fail(){
+    [[ -n $glx_msg ]] && echo "$glx_msg" >&2
+    yad --button='Continue without Picom':1 --button='Start Picom anyway':0 --text="OpenGL which Picom needs is not available:\n\nYou can continue without desktop effects\nDetails:\n$(pangoEscape "$glx_msg")" --title="OpenGL Error" --image=dialog-error --name=bunsenlabs --window-icon=bunsenlabs
 }
 
 if hash "$new_compositor" 2>/dev/null; then
@@ -105,25 +161,33 @@ if ! . "$BL_COMMON_LIBDIR/bl-includes" 2> /dev/null; then
 fi
 
 startComp() {
-    local EXECXCOMP="$compositor"
+    local line
+    local -a EXECXCOMP line_args
+    EXECXCOMP=("$compositor")
+    if [[ $compositor = picom && $check_glx = true ]]; then
+        glx_test || { report_glx_fail || exit 1;}
+    fi
     # Look for system startup file, add any compositor options set there.
     [[ -r $sys_conf ]] && {
         while read -r line
         do
             line=${line%%\#*}
             [[ $line = *[^[:blank:]]* ]] || continue
-            EXECXCOMP+=" ${line}"
+            read -r -a line_args <<<"$line"
+            EXECXCOMP+=("${line_args[@]}")
         done < "$sys_conf"
     }
-    $EXECXCOMP &
+    "${EXECXCOMP[@]}" &
 }
 
 if [[ $1 = '--edit' ]]; then
     if [[ ! -f $user_conf ]]; then
         if [[ -f $skel_user_conf ]]; then
             cp "$skel_user_conf" "$user_conf"
-        else
+        elif [[ -f $default_user_conf ]]; then
             cp "$default_user_conf" "$user_conf"
+        else
+            errExit "${default_user_conf} not found."
         fi
     fi
     if hash bl-text-editor;then
@@ -132,6 +196,8 @@ if [[ $1 = '--edit' ]]; then
         x-terminal-emulator -T "edit ${user_conf##*/}" -e nano "$user_conf"
     fi
 elif [[ $1 = '--start' ]]; then
+    check_glx=true
+    [[ $2 = '--no_check_glx' ]] && check_glx=false
     if ! pgrep -x -u "$USER" "$compositor" >/dev/null; then
         startComp
         sleep 1
@@ -149,15 +215,11 @@ elif [[ $1 = '--restart' ]]; then
     else # nothing to restart
         echo "$0 --restart: $compositor is not running" >&2
     fi
-elif [[ $1 = '--watch' ]]; then
-    while inotifywait -e close_write "$user_conf" -e close_write "$sys_conf"; do
-        "$0" --restart
-    done
 else
     # Output Openbox menu
     menuStart
     menuSeparator "$compositor"
-    menuItem 'Edit Compositing Settings' "$0 --edit"
+    menuItem 'Edit Compositing Settings' "\"$0\" --edit"
     if [[ -f "$sys_conf" ]]; then
         if hash bl-text-editor;then
             menuItem 'Edit Compositing system settings (root)' "pkexec bl-text-editor $sys_conf"
@@ -167,10 +229,10 @@ else
     fi
     menuSeparator
     if ! pgrep -x -u "$USER" "$compositor" >/dev/null; then
-        menuItem 'Enable Compositing' "$0 --start"
+        menuItem 'Enable Compositing' "\"$0\" --start"
     else
-        menuItem 'Restart Compositing' "$0 --restart"
-        menuItem 'Disable Compositing' "$0 --stop"
+        menuItem 'Restart Compositing' "\"$0\" --restart"
+        menuItem 'Disable Compositing' "\"$0\" --stop"
     fi
     menuEnd
 fi
