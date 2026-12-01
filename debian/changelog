@@ -1,3 +1,13 @@
+bunsen-pipemenus (13.3-1) carbon; urgency=medium
+
+  * bl-compositor: test OpenGL support before running picom
+   - offer to show help
+   - bypass OpenGL test with --no_check_glx
+   - remove superfluous --wait option
+  * Some other small improvements.
+
+ -- John Crawley <john@bunsenlabs.org>  Mon, 30 Nov 2026 18:38:26 +0900
+
 bunsen-pipemenus (13.2-1) carbon; urgency=medium
 
   * bl-install-pipemenu, bl-scrot-pipemenu: support xml as well as csv,
