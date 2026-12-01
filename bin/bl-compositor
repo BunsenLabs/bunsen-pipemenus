@@ -144,8 +144,10 @@ report_glx_fail(){
     export -f showHelp
     [[ -n $glx_msg ]] && echo "$glx_msg" >&2
     yad --button='Continue without Picom':1 --button='Start Picom anyway':0 --button="Help:bash -c showHelp" --text="OpenGL which Picom needs is not available.\nYou can continue without desktop effects.\n\nDetails:\n$(pangoEscape "$glx_msg")" --title="OpenGL Error" --image=dialog-error --name=bunsenlabs --window-icon=bunsenlabs
+    ret=$?
     unset help_url
     unset -f showHelp
+    return $ret
 }
 
 if hash "$new_compositor" 2>/dev/null; then
