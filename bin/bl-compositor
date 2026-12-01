@@ -36,7 +36,7 @@ HELP="    bl-compositor an Openbox Pipe Menu for use with a standalone composito
 Options (usually passed from the menu):
     -h --help   show this message
     --start     start the compositor and restart tint2, if running
-    --start --no_check_glx   start the compositor and ignore the OpenGL test
+    --no_check_glx   skip the OpenGL test: must follow --start, or it is ignored
     --restart   restart the compositor, if running, and restart tint2
     --stop      stop the compositor
     --edit      open the compositor config file in a text editor
@@ -51,6 +51,8 @@ See ~/.config/{picom,compton}.conf,
 /etc/bunsen/{picom,compton}-startup
 and \"man {picom,compton}\" for configuration options.
 "
+
+help_url="https://forums.bunsenlabs.org/viewtopic.php?id=10117"
 
 ########################################################################
 
@@ -137,8 +139,13 @@ glx_test(){
 }
 
 report_glx_fail(){
+    export help_url
+    showHelp(){ x-www-browser "$help_url";}
+    export -f showHelp
     [[ -n $glx_msg ]] && echo "$glx_msg" >&2
-    yad --button='Continue without Picom':1 --button='Start Picom anyway':0 --text="OpenGL which Picom needs is not available:\n\nYou can continue without desktop effects\nDetails:\n$(pangoEscape "$glx_msg")" --title="OpenGL Error" --image=dialog-error --name=bunsenlabs --window-icon=bunsenlabs
+    yad --button='Continue without Picom':1 --button='Start Picom anyway':0 --button="Help:bash -c showHelp" --text="OpenGL which Picom needs is not available.\nYou can continue without desktop effects.\n\nDetails:\n$(pangoEscape "$glx_msg")" --title="OpenGL Error" --image=dialog-error --name=bunsenlabs --window-icon=bunsenlabs
+    unset help_url
+    unset -f showHelp
 }
 
 if hash "$new_compositor" 2>/dev/null; then
